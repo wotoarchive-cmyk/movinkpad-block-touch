@@ -382,6 +382,9 @@ int main(int argc, char **argv) {
         return 1;
     }
 
+    signal(SIGHUP, SIG_IGN);
+    signal(SIGPIPE, SIG_IGN);
+
     if (run_as_daemon) {
         if (daemonize_self() < 0) {
             close(server_fd);
@@ -389,6 +392,7 @@ int main(int argc, char **argv) {
         }
     }
 
+    signal(SIGHUP, SIG_IGN);
     signal(SIGINT, handle_signal);
     signal(SIGTERM, handle_signal);
     signal(SIGPIPE, SIG_IGN);

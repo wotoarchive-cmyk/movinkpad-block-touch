@@ -49,20 +49,34 @@ public class OverlayService extends Service {
     // Sumi & Vermilion minimal palette
     private static final int COL_SUMI_PILL = 0xCC141210;
     private static final int COL_VERMILION_SEAL = 0xE6B83223;
-    private static final int COL_OFFLINE_PILL = 0xCC1E1C1A;
     private static final int COL_IVORY = 0xFFF2ECE1;
     private static final int COL_GOLD_LINE = 0x88C4A56E;
     private static final int COL_JADE_LINE = 0xAA7DA88B;
     private static final int COL_IVORY_LINE = 0xCCF2ECE1;
-    private static final int COL_STONE_LINE = 0x77787168;
 
     private static final String CHANNEL_ID = "blocco_touch_channel";
     private static final int NOTIF_ID = 1001;
 
     private static volatile boolean sRunning = false;
+    private static volatile boolean sDaemonConnected = false;
+    private static volatile boolean sDaemonLocked = false;
+    private static volatile boolean sStandaloneLocked = false;
+    private static volatile String sDeviceName = "";
 
     public static boolean isRunning() {
         return sRunning;
+    }
+
+    public static boolean isHardwareMode() {
+        return sDaemonConnected;
+    }
+
+    public static boolean isLocked() {
+        return sDaemonLocked || sStandaloneLocked;
+    }
+
+    public static String getDeviceName() {
+        return sDeviceName;
     }
 
     private WindowManager windowManager;
@@ -71,11 +85,12 @@ public class OverlayService extends Service {
     private ImageView iconView;
     private TextView labelView;
 
+    private View shieldView;
+    private WindowManager.LayoutParams shieldParams;
+
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
 
-    private boolean connected = false;
-    private boolean locked = false;
     private boolean toggleInFlight = false;
     private boolean isInteracting = false;
 
@@ -87,10 +102,10 @@ public class OverlayService extends Service {
                 DaemonClient.State st = DaemonClient.status();
                 mainHandler.post(() -> {
                     if (!sRunning) return;
-                    applyState(st);
+                    applyDaemonState(st);
                 });
             });
-            mainHandler.postDelayed(this, 1200);
+            mainHandler.postDelayed(this, 1500);
         }
     };
 
@@ -98,6 +113,7 @@ public class OverlayService extends Service {
     public void onCreate() {
         super.onCreate();
         sRunning = true;
+        sStandaloneLocked = false;
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
         createNotificationChannel();
         startForegroundCompat(buildNotification());
@@ -116,6 +132,7 @@ public class OverlayService extends Service {
         if (intent != null && intent.getAction() != null) {
             String action = intent.getAction();
             if (ACTION_STOP.equals(action)) {
+                disableStandaloneShield();
                 executor.execute(DaemonClient::unlock);
                 stopSelf();
                 return START_NOT_STICKY;
@@ -146,12 +163,14 @@ public class OverlayService extends Service {
     public void onDestroy() {
         sRunning = false;
         mainHandler.removeCallbacks(pollTask);
+        disableStandaloneShield();
         if (pillView != null) {
             try {
                 windowManager.removeView(pillView);
             } catch (Exception ignored) {}
             pillView = null;
         }
+        sDaemonLocked = false;
         executor.execute(DaemonClient::unlock);
         executor.shutdown();
         super.onDestroy();
@@ -173,8 +192,7 @@ public class OverlayService extends Service {
 
     private float restingAlpha() {
         boolean discreet = prefs().getBoolean(KEY_DISCREET_OPACITY, true);
-        if (!connected) return 0.72f;
-        if (locked) return discreet ? 0.56f : 0.88f;
+        if (isLocked()) return discreet ? 0.56f : 0.88f;
         return discreet ? 0.70f : 0.86f;
     }
 
@@ -227,6 +245,63 @@ public class OverlayService extends Service {
         windowManager.addView(pillView, layoutParams);
     }
 
+    private void enableStandaloneShield() {
+        if (shieldView != null || pillView == null) {
+            sStandaloneLocked = true;
+            return;
+        }
+        boolean keepOn = prefs().getBoolean(KEY_KEEP_SCREEN_ON, true);
+        int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
+        if (keepOn) {
+            flags |= WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
+        }
+
+        shieldParams = new WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                flags,
+                PixelFormat.TRANSLUCENT);
+        shieldParams.gravity = Gravity.TOP | Gravity.START;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            shieldParams.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        }
+
+        shieldView = new View(this);
+        // 1/255 alpha: invisible to the eye, guarantees an active touch-absorbing surface on Android 12-16
+        shieldView.setBackgroundColor(0x01000000);
+        shieldView.setOnTouchListener((v, event) -> true);
+
+        // Add shield below pillView by re-attaching pillView immediately on top
+        try {
+            windowManager.removeView(pillView);
+        } catch (Exception ignored) {}
+        try {
+            windowManager.addView(shieldView, shieldParams);
+        } catch (Exception e) {
+            shieldView = null;
+        }
+        try {
+            windowManager.addView(pillView, layoutParams);
+        } catch (Exception ignored) {}
+
+        sStandaloneLocked = (shieldView != null);
+    }
+
+    private void disableStandaloneShield() {
+        sStandaloneLocked = false;
+        if (shieldView != null) {
+            try {
+                windowManager.removeView(shieldView);
+            } catch (Exception ignored) {}
+            shieldView = null;
+            shieldParams = null;
+        }
+    }
+
     private void clampPosition() {
         if (layoutParams == null) return;
         DisplayMetrics dm = getResources().getDisplayMetrics();
@@ -239,12 +314,15 @@ public class OverlayService extends Service {
     private void setupTouchAndDrag() {
         final int dragThresholdPx = dp(14);
         final long longPressMs = 550;
+        final long fingerHintMs = 800;
+        final long fingerEmergencyUnlockMs = 3000;
 
         pillView.setOnTouchListener(new View.OnTouchListener() {
             private int initialX, initialY;
             private float initialTouchX, initialTouchY;
             private boolean isDragging = false;
             private boolean longPressFired = false;
+            private boolean ignoringFinger = false;
 
             private final Runnable longPressRunnable = () -> {
                 if (!isDragging) {
@@ -255,10 +333,42 @@ public class OverlayService extends Service {
                 }
             };
 
+            private final Runnable fingerHintRunnable = () -> {
+                if (ignoringFinger && sStandaloneLocked) {
+                    Toast.makeText(OverlayService.this,
+                            "Tap with Wacom pen to unlock (or hold 3s)",
+                            Toast.LENGTH_SHORT).show();
+                }
+            };
+
+            private final Runnable fingerEmergencyUnlockRunnable = () -> {
+                if (ignoringFinger && sStandaloneLocked) {
+                    ignoringFinger = false;
+                    triggerUnlock();
+                    Toast.makeText(OverlayService.this,
+                            "Touch unlocked (3s emergency hold)",
+                            Toast.LENGTH_SHORT).show();
+                }
+            };
+
             @Override
             public boolean onTouch(View v, MotionEvent event) {
+                int idx = event.getActionIndex();
+                int toolType = event.getToolType(idx);
+                boolean isStylus = (toolType == MotionEvent.TOOL_TYPE_STYLUS
+                        || toolType == MotionEvent.TOOL_TYPE_ERASER);
+
                 switch (event.getActionMasked()) {
                     case MotionEvent.ACTION_DOWN:
+                        // In Standalone Lightbox Lock, fingers/palms/paper on the button are ignored!
+                        // Only Wacom Pen unlocks on tap (with a 3s continuous hold emergency fallback).
+                        if (sStandaloneLocked && !isStylus) {
+                            ignoringFinger = true;
+                            mainHandler.postDelayed(fingerHintRunnable, fingerHintMs);
+                            mainHandler.postDelayed(fingerEmergencyUnlockRunnable, fingerEmergencyUnlockMs);
+                            return true;
+                        }
+                        ignoringFinger = false;
                         isInteracting = true;
                         initialX = layoutParams.x;
                         initialY = layoutParams.y;
@@ -271,6 +381,9 @@ public class OverlayService extends Service {
                         return true;
 
                     case MotionEvent.ACTION_MOVE:
+                        if (ignoringFinger) {
+                            return true;
+                        }
                         float dx = event.getRawX() - initialTouchX;
                         float dy = event.getRawY() - initialTouchY;
                         if (!isDragging && (Math.abs(dx) > dragThresholdPx || Math.abs(dy) > dragThresholdPx)) {
@@ -289,6 +402,12 @@ public class OverlayService extends Service {
 
                     case MotionEvent.ACTION_UP:
                     case MotionEvent.ACTION_CANCEL:
+                        if (ignoringFinger) {
+                            ignoringFinger = false;
+                            mainHandler.removeCallbacks(fingerHintRunnable);
+                            mainHandler.removeCallbacks(fingerEmergencyUnlockRunnable);
+                            return true;
+                        }
                         isInteracting = false;
                         mainHandler.removeCallbacks(longPressRunnable);
                         v.animate().scaleX(1.0f).scaleY(1.0f).alpha(restingAlpha()).setDuration(140).start();
@@ -298,13 +417,7 @@ public class OverlayService extends Service {
                                     .putInt(KEY_POS_Y, layoutParams.y)
                                     .apply();
                         } else if (!longPressFired && event.getActionMasked() == MotionEvent.ACTION_UP) {
-                            if (!connected) {
-                                Intent openApp = new Intent(OverlayService.this, MainActivity.class);
-                                openApp.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-                                startActivity(openApp);
-                            } else {
-                                triggerToggle();
-                            }
+                            triggerToggle();
                         }
                         return true;
                 }
@@ -315,39 +428,77 @@ public class OverlayService extends Service {
 
     private void triggerToggle() {
         if (toggleInFlight) return;
+
+        // If standalone shield is currently active, unlock immediately without waiting on network
+        if (sStandaloneLocked) {
+            disableStandaloneShield();
+            applyVisualStyle();
+            updateWindowFlags();
+            updateNotification();
+            return;
+        }
+
+        // Try hardware daemon first; if offline, seamlessly engage Standalone Lightbox Shield!
         toggleInFlight = true;
         executor.execute(() -> {
             DaemonClient.State st = DaemonClient.toggle();
             mainHandler.post(() -> {
                 toggleInFlight = false;
                 if (!sRunning) return;
-                applyState(st);
-                if (!st.connected) {
-                    Toast.makeText(OverlayService.this,
-                            "Service offline: run start_service.bat from PC",
-                            Toast.LENGTH_SHORT).show();
-                } else if (st.error != null) {
-                    Toast.makeText(OverlayService.this, st.error, Toast.LENGTH_SHORT).show();
+                if (st.connected) {
+                    sDaemonConnected = true;
+                    sDaemonLocked = st.locked;
+                    if (st.deviceName != null && !st.deviceName.isEmpty()) {
+                        sDeviceName = st.deviceName;
+                    }
+                    if (st.error != null) {
+                        Toast.makeText(OverlayService.this, st.error, Toast.LENGTH_SHORT).show();
+                    }
+                } else {
+                    sDaemonConnected = false;
+                    sDaemonLocked = false;
+                    enableStandaloneShield();
                 }
+                applyVisualStyle();
+                updateWindowFlags();
+                updateNotification();
             });
         });
     }
 
     private void triggerUnlock() {
+        disableStandaloneShield();
         executor.execute(() -> {
             DaemonClient.State st = DaemonClient.unlock();
             mainHandler.post(() -> {
                 if (!sRunning) return;
-                applyState(st);
+                sDaemonConnected = st.connected;
+                sDaemonLocked = st.connected && st.locked;
+                applyVisualStyle();
+                updateWindowFlags();
+                updateNotification();
             });
         });
     }
 
-    private void applyState(DaemonClient.State st) {
-        boolean changed = (this.connected != st.connected) || (this.locked != st.locked);
-        this.connected = st.connected;
-        this.locked = st.locked;
-        if (changed) {
+    private void applyDaemonState(DaemonClient.State st) {
+        boolean prevConnected = sDaemonConnected;
+        boolean prevLocked = isLocked();
+
+        sDaemonConnected = st.connected;
+        if (st.connected) {
+            sDaemonLocked = st.locked;
+            if (st.deviceName != null && !st.deviceName.isEmpty()) {
+                sDeviceName = st.deviceName;
+            }
+            if (st.locked && sStandaloneLocked) {
+                disableStandaloneShield();
+            }
+        } else {
+            sDaemonLocked = false;
+        }
+
+        if (prevConnected != sDaemonConnected || prevLocked != isLocked()) {
             applyVisualStyle();
             updateWindowFlags();
             updateNotification();
@@ -357,6 +508,7 @@ public class OverlayService extends Service {
     private void applyVisualStyle() {
         if (pillView == null) return;
         boolean compact = prefs().getBoolean(KEY_COMPACT_MODE, false);
+        boolean lockedNow = isLocked();
 
         GradientDrawable bg = new GradientDrawable();
         if (compact) {
@@ -366,14 +518,7 @@ public class OverlayService extends Service {
             bg.setCornerRadius(dp(22));
         }
 
-        if (!connected) {
-            bg.setColor(COL_OFFLINE_PILL);
-            bg.setStroke(dp(1), COL_STONE_LINE);
-            iconView.setImageResource(R.drawable.ic_touch_on);
-            iconView.setColorFilter(0xFF8C847A);
-            labelView.setText("OFFLINE");
-            labelView.setTextColor(0xFFA8A095);
-        } else if (locked) {
+        if (lockedNow) {
             bg.setColor(COL_VERMILION_SEAL);
             bg.setStroke(dp(1), COL_IVORY_LINE);
             iconView.setImageResource(R.drawable.ic_pen_only);
@@ -410,18 +555,36 @@ public class OverlayService extends Service {
     }
 
     private void updateWindowFlags() {
-        if (pillView == null || layoutParams == null) return;
         boolean keepOn = prefs().getBoolean(KEY_KEEP_SCREEN_ON, true);
-        int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
-        if (locked && keepOn) {
-            flags |= WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
+        boolean lockedNow = isLocked();
+
+        if (pillView != null && layoutParams != null) {
+            int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                    | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
+            if (lockedNow && keepOn) {
+                flags |= WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
+            }
+            if (layoutParams.flags != flags) {
+                layoutParams.flags = flags;
+                try {
+                    windowManager.updateViewLayout(pillView, layoutParams);
+                } catch (Exception ignored) {}
+            }
         }
-        if (layoutParams.flags != flags) {
-            layoutParams.flags = flags;
-            try {
-                windowManager.updateViewLayout(pillView, layoutParams);
-            } catch (Exception ignored) {}
+
+        if (shieldView != null && shieldParams != null) {
+            int sFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                    | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                    | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
+            if (keepOn) {
+                sFlags |= WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
+            }
+            if (shieldParams.flags != sFlags) {
+                shieldParams.flags = sFlags;
+                try {
+                    windowManager.updateViewLayout(shieldView, shieldParams);
+                } catch (Exception ignored) {}
+            }
         }
     }
 
@@ -449,27 +612,31 @@ public class OverlayService extends Service {
         PendingIntent stopPi = PendingIntent.getService(
                 this, 2, stopIntent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
 
+        boolean lockedNow = isLocked();
         String title;
         String text;
-        if (!connected) {
-            title = "Touch Lock — Service offline";
-            text = "Run start_service.bat from your PC after a tablet reboot";
-        } else if (locked) {
-            title = "Pen Only — Finger touch locked";
-            text = "Tap the floating button with your pen, or press Vol+ & Vol− together";
+        if (lockedNow && sDaemonLocked) {
+            title = "Pen Only · Hardware Lock";
+            text = "Tap the floating button with Wacom pen, or press Vol+ & Vol−";
+        } else if (lockedNow) {
+            title = "Pen Only · Standalone Lightbox";
+            text = "Fingers blocked · tap the floating button with Wacom pen to unlock";
+        } else if (sDaemonConnected) {
+            title = "Touch Lock ready · Hardware Mode";
+            text = "Tap the corner button to block fingers (pen works in all apps)";
         } else {
-            title = "Touch Lock ready";
-            text = "Finger touch active · Tap the corner button to lock";
+            title = "Touch Lock ready · Standalone Lightbox";
+            text = "No PC needed · tap the corner button to lock screen for tracing";
         }
 
         return new Notification.Builder(this, CHANNEL_ID)
-                .setSmallIcon(locked ? R.drawable.ic_pen_only : R.drawable.ic_touch_on)
+                .setSmallIcon(lockedNow ? R.drawable.ic_pen_only : R.drawable.ic_touch_on)
                 .setContentTitle(title)
                 .setContentText(text)
                 .setOngoing(true)
                 .setContentIntent(openPi)
                 .addAction(new Notification.Action.Builder(
-                        null, locked ? "Unlock" : "Pen Only", togglePi).build())
+                        null, lockedNow ? "Unlock" : "Pen Only", togglePi).build())
                 .addAction(new Notification.Action.Builder(
                         null, "Hide", stopPi).build())
                 .build();

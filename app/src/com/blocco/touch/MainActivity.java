@@ -28,6 +28,7 @@ import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
     private static final int REQ_OVERLAY = 2001;
+    private static final int REQ_OVERLAY_AND_TOGGLE = 2002;
 
     // Refined Eastern Minimal Palette (Sumi charcoal, Washi ivory, Vermilion, Celadon, Gold hairline)
     private static final int COL_BG = 0xFF0E0D0C;
@@ -47,15 +48,13 @@ public class MainActivity extends Activity {
     private TextView sealLabelView;
     private TextView statusHeadlineView;
     private TextView statusSubView;
-    private TextView daemonDotView;
-    private TextView daemonTextView;
+    private TextView modeDotView;
+    private TextView modeTextView;
     private TextView overlayBtnView;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
 
-    private boolean daemonConnected = false;
-    private boolean touchLocked = false;
     private boolean visible = false;
 
     private final Runnable refreshTask = new Runnable() {
@@ -63,7 +62,7 @@ public class MainActivity extends Activity {
         public void run() {
             if (!visible) return;
             refreshStatusAsync();
-            mainHandler.postDelayed(this, 1500);
+            mainHandler.postDelayed(this, 800);
         }
     };
 
@@ -84,7 +83,7 @@ public class MainActivity extends Activity {
     private void handleAutoShow(Intent intent) {
         if (intent != null && intent.getBooleanExtra("auto_show", false)) {
             if (Settings.canDrawOverlays(this) && !OverlayService.isRunning()) {
-                startOverlayService();
+                startOverlayService(OverlayService.ACTION_SHOW);
             }
         }
     }
@@ -93,7 +92,7 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         visible = true;
-        updateOverlayButtonLabel();
+        updateUi(OverlayService.isHardwareMode(), OverlayService.isLocked(), OverlayService.getDeviceName());
         mainHandler.post(refreshTask);
     }
 
@@ -113,9 +112,12 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == REQ_OVERLAY) {
+        if (requestCode == REQ_OVERLAY || requestCode == REQ_OVERLAY_AND_TOGGLE) {
             if (Settings.canDrawOverlays(this)) {
-                startOverlayService();
+                String action = (requestCode == REQ_OVERLAY_AND_TOGGLE)
+                        ? OverlayService.ACTION_TOGGLE
+                        : OverlayService.ACTION_SHOW;
+                startOverlayService(action);
             } else {
                 Toast.makeText(this, "Overlay permission was not granted", Toast.LENGTH_SHORT).show();
             }
@@ -181,7 +183,7 @@ public class MainActivity extends Activity {
                 maxWidth, LinearLayout.LayoutParams.WRAP_CONTENT));
         outer.addView(container);
 
-        // === CLEAN MINIMAL HEADER (NO IDEOGRAMS, NO FRILLS) ===
+        // === CLEAN MINIMAL HEADER ===
         TextView eyebrow = new TextView(this);
         eyebrow.setText("MOVINKPAD 11 · LIGHTBOX");
         eyebrow.setTextColor(COL_GOLD);
@@ -254,7 +256,7 @@ public class MainActivity extends Activity {
         sealCircleBtn.addView(sealLabelView);
 
         statusHeadlineView = new TextView(this);
-        statusHeadlineView.setText("Checking status...");
+        statusHeadlineView.setText("Finger Touch Active");
         statusHeadlineView.setTextColor(COL_IVORY);
         statusHeadlineView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
         statusHeadlineView.setTypeface(Typeface.SERIF, Typeface.NORMAL);
@@ -266,7 +268,7 @@ public class MainActivity extends Activity {
         heroCard.addView(statusHeadlineView);
 
         statusSubView = new TextView(this);
-        statusSubView.setText("Tap the center seal to toggle");
+        statusSubView.setText("Tap the center button to lock fingers for lightbox tracing");
         statusSubView.setTextColor(COL_ASH);
         statusSubView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         statusSubView.setGravity(Gravity.CENTER);
@@ -276,32 +278,32 @@ public class MainActivity extends Activity {
         statusSubView.setLayoutParams(ssLp);
         heroCard.addView(statusSubView);
 
-        // Daemon status strip
-        LinearLayout daemonRow = new LinearLayout(this);
-        daemonRow.setOrientation(LinearLayout.HORIZONTAL);
-        daemonRow.setGravity(Gravity.CENTER);
+        // Mode indicator strip
+        LinearLayout modeRow = new LinearLayout(this);
+        modeRow.setOrientation(LinearLayout.HORIZONTAL);
+        modeRow.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams drLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         drLp.topMargin = dp(14);
-        daemonRow.setLayoutParams(drLp);
-        heroCard.addView(daemonRow);
+        modeRow.setLayoutParams(drLp);
+        heroCard.addView(modeRow);
 
-        daemonDotView = new TextView(this);
-        daemonDotView.setText("●");
-        daemonDotView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8);
-        daemonDotView.setTextColor(COL_MUTED);
-        daemonRow.addView(daemonDotView);
+        modeDotView = new TextView(this);
+        modeDotView.setText("●");
+        modeDotView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8);
+        modeDotView.setTextColor(COL_JADE);
+        modeRow.addView(modeDotView);
 
-        daemonTextView = new TextView(this);
-        daemonTextView.setText("connecting to service...");
-        daemonTextView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        daemonTextView.setTextColor(COL_MUTED);
-        daemonTextView.setLetterSpacing(0.04f);
+        modeTextView = new TextView(this);
+        modeTextView.setText("Standalone Lightbox · no PC required");
+        modeTextView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        modeTextView.setTextColor(COL_ASH);
+        modeTextView.setLetterSpacing(0.04f);
         LinearLayout.LayoutParams dtLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         dtLp.leftMargin = dp(6);
-        daemonTextView.setLayoutParams(dtLp);
-        daemonRow.addView(daemonTextView);
+        modeTextView.setLayoutParams(dtLp);
+        modeRow.addView(modeTextView);
 
         // === FLOATING OVERLAY BUTTON ===
         overlayBtnView = new TextView(this);
@@ -377,11 +379,11 @@ public class MainActivity extends Activity {
 
         TextView footerText = new TextView(this);
         footerText.setText(
-                "Wacom Pen · always active to unlock from the floating button\n"
+                "Works unplugged · Standalone Lightbox needs no PC or USB\n"
+                        + "Wacom Pen · tap the corner button to unlock instantly\n"
+                        + "No pen nearby · hold the corner button 3s (or use notification)\n"
                         + "Drag / Long-press · move the button or reopen settings\n"
-                        + "Volume Up + Volume Down · instant hardware emergency unlock\n"
-                        + "3× Power Button · secondary hardware emergency unlock\n"
-                        + "After reboot · reconnect USB and run start_service.bat");
+                        + "Hardware Mode (optional PC) · also lets pen draw in apps + Vol+/Vol− unlock");
         footerText.setTextColor(COL_ASH);
         footerText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         footerText.setLineSpacing(dp(4), 1.0f);
@@ -441,23 +443,42 @@ public class MainActivity extends Activity {
         if (OverlayService.isRunning()) {
             Intent stop = new Intent(this, OverlayService.class).setAction(OverlayService.ACTION_STOP);
             startService(stop);
-            mainHandler.postDelayed(this::updateOverlayButtonLabel, 200);
+            mainHandler.postDelayed(() -> updateUi(
+                    OverlayService.isHardwareMode(),
+                    OverlayService.isLocked(),
+                    OverlayService.getDeviceName()), 200);
             return;
         }
         if (!Settings.canDrawOverlays(this)) {
-            Intent intent = new Intent(
-                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                    Uri.parse("package:" + getPackageName()));
-            startActivityForResult(intent, REQ_OVERLAY);
+            requestOverlayPermission(REQ_OVERLAY);
             return;
         }
-        startOverlayService();
+        startOverlayService(OverlayService.ACTION_SHOW);
     }
 
-    private void startOverlayService() {
-        Intent show = new Intent(this, OverlayService.class).setAction(OverlayService.ACTION_SHOW);
-        startForegroundService(show);
-        mainHandler.postDelayed(this::updateOverlayButtonLabel, 250);
+    private void onToggleTouchClicked() {
+        if (!Settings.canDrawOverlays(this)) {
+            requestOverlayPermission(REQ_OVERLAY_AND_TOGGLE);
+            return;
+        }
+        startOverlayService(OverlayService.ACTION_TOGGLE);
+        mainHandler.postDelayed(() -> updateUi(
+                OverlayService.isHardwareMode(),
+                OverlayService.isLocked(),
+                OverlayService.getDeviceName()), 250);
+    }
+
+    private void requestOverlayPermission(int reqCode) {
+        Intent intent = new Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:" + getPackageName()));
+        startActivityForResult(intent, reqCode);
+    }
+
+    private void startOverlayService(String action) {
+        Intent intent = new Intent(this, OverlayService.class).setAction(action);
+        startForegroundService(intent);
+        mainHandler.postDelayed(this::updateOverlayButtonLabel, 220);
     }
 
     private void notifyOverlayRefresh() {
@@ -467,46 +488,22 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void onToggleTouchClicked() {
-        if (!daemonConnected) {
-            Toast.makeText(this, "Service offline: run start_service.bat from PC", Toast.LENGTH_LONG).show();
+    private void refreshStatusAsync() {
+        if (OverlayService.isRunning()) {
+            updateUi(OverlayService.isHardwareMode(), OverlayService.isLocked(), OverlayService.getDeviceName());
             return;
         }
-        sealCircleBtn.setEnabled(false);
         executor.execute(() -> {
-            DaemonClient.State st = DaemonClient.toggle();
+            DaemonClient.State st = DaemonClient.status();
             mainHandler.post(() -> {
-                sealCircleBtn.setEnabled(true);
-                applyState(st);
+                if (!visible) return;
+                updateUi(st.connected, st.connected && st.locked, st.deviceName);
             });
         });
     }
 
-    private void refreshStatusAsync() {
-        executor.execute(() -> {
-            DaemonClient.State st = DaemonClient.status();
-            mainHandler.post(() -> applyState(st));
-        });
-    }
-
-    private void applyState(DaemonClient.State st) {
-        daemonConnected = st.connected;
-        touchLocked = st.locked;
-
-        if (!st.connected) {
-            sealOuterRing.setBackground(ovalBg(Color.TRANSPARENT, COL_HAIRLINE, 1));
-            sealCircleBtn.setBackground(ovalBg(0xFF1D1B18, COL_MUTED, 1));
-            sealIconView.setImageResource(R.drawable.ic_touch_on);
-            sealIconView.setColorFilter(COL_MUTED);
-            sealLabelView.setText("OFFLINE");
-            sealLabelView.setTextColor(COL_MUTED);
-            statusHeadlineView.setText("Service Offline");
-            statusHeadlineView.setTextColor(COL_ASH);
-            statusSubView.setText("Connect USB to PC and run start_service.bat");
-            daemonDotView.setTextColor(COL_VERMILION);
-            daemonTextView.setText("touchlockd not detected");
-            daemonTextView.setTextColor(COL_ASH);
-        } else if (st.locked) {
+    private void updateUi(boolean hardwareMode, boolean locked, String deviceName) {
+        if (locked) {
             sealOuterRing.setBackground(ovalBg(COL_VERMILION_SOFT, 0x66C43C2B, 1));
             sealCircleBtn.setBackground(ovalBg(COL_VERMILION, 0xCCEFEAE1, 1));
             sealIconView.setImageResource(R.drawable.ic_pen_only);
@@ -515,10 +512,14 @@ public class MainActivity extends Activity {
             sealLabelView.setTextColor(COL_IVORY);
             statusHeadlineView.setText("Pen Only Mode");
             statusHeadlineView.setTextColor(COL_IVORY);
-            statusSubView.setText("Finger touch locked · tap with Wacom pen to unlock");
-            daemonDotView.setTextColor(COL_VERMILION);
-            daemonTextView.setText(st.deviceName + " · locked");
-            daemonTextView.setTextColor(COL_ASH);
+            statusSubView.setText("Fingers locked · tap the corner button with Wacom pen to unlock");
+            modeDotView.setTextColor(COL_VERMILION);
+            if (hardwareMode) {
+                modeTextView.setText("Hardware Mode · " + (deviceName != null && !deviceName.isEmpty() ? deviceName : "touchscreen") + " locked");
+            } else {
+                modeTextView.setText("Standalone Lightbox · fingers & paper blocked");
+            }
+            modeTextView.setTextColor(COL_ASH);
         } else {
             sealOuterRing.setBackground(ovalBg(Color.TRANSPARENT, 0x447DA88B, 1));
             sealCircleBtn.setBackground(ovalBg(0xFF1A1816, COL_JADE, 1));
@@ -528,10 +529,14 @@ public class MainActivity extends Activity {
             sealLabelView.setTextColor(COL_IVORY);
             statusHeadlineView.setText("Finger Touch Active");
             statusHeadlineView.setTextColor(COL_IVORY);
-            statusSubView.setText("Tap the seal to lock fingers for lightbox tracing");
-            daemonDotView.setTextColor(COL_JADE);
-            daemonTextView.setText(st.deviceName + " · pen isolated");
-            daemonTextView.setTextColor(COL_ASH);
+            statusSubView.setText("Tap to lock fingers for lightbox tracing");
+            modeDotView.setTextColor(hardwareMode ? COL_JADE : COL_GOLD);
+            if (hardwareMode) {
+                modeTextView.setText("Hardware Mode · Wacom pen active in all apps");
+            } else {
+                modeTextView.setText("Standalone Lightbox · no PC required");
+            }
+            modeTextView.setTextColor(COL_ASH);
         }
         updateOverlayButtonLabel();
     }

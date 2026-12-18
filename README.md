@@ -1,6 +1,6 @@
-# Touch Lock — Wacom MovinkPad 11 (Pen Only Mode)
+# Touch Lock — Wacom MovinkPad 11 (Lightbox & Pen-Only Mode)
 
-Minimalist Android app + lightweight native ARM64 daemon (**no root required**) to temporarily block **only the capacitive finger touchscreen** on the **Wacom MovinkPad 11** (Android 16) while keeping the **Wacom EMR Stylus** 100% active — built for using the tablet as a **lightbox** to trace drawings without accidental hand, palm, or paper touches.
+Minimalist Android app (**no root, no PC required**) to lock finger, palm, and paper touches on the **Wacom MovinkPad 11** while tracing drawings as a **lightbox**, with instant **Wacom Pen unlock** — plus an optional native ARM64 daemon (`touchlockd`) for full hardware-level pen-only drawing across all apps.
 
 | Finger Touch Active | Pen Only Mode (Fingers Locked) |
 | :---: | :---: |
@@ -8,33 +8,35 @@ Minimalist Android app + lightweight native ARM64 daemon (**no root required**) 
 
 ---
 
-## Features
+## Two Seamless Modes
 
-- **True Hardware Isolation (Zero Root):** On the MovinkPad 11, the capacitive touch panel (`NVTCapacitiveTouchScreen`) and the Wacom EMR digitizer (`hid-over-i2c 0531:0405 Stylus`) are separate `/dev/input/event*` devices. The `touchlockd` daemon acquires an exclusive `EVIOCGRAB` only on the capacitive finger panel, leaving the Wacom pen completely unaffected across the entire OS.
-- **Minimal Floating Corner Button:** Always-on-top draggable toggle button inspired by understated Eastern minimalism (warm sumi charcoal, washi ivory, vermilion active state):
-  - **Compact Button mode** — pure `42dp` circular button in the corner
-  - **Discreet Opacity** — gently dims while tracing on paper and brightens on interaction
-  - **Lightbox Mode** — automatically keeps the display awake (`FLAG_KEEP_SCREEN_ON`) while locked
-- **Works Unplugged:** Once started via ADB, the native daemon persists in memory after unplugging USB (until the tablet is rebooted).
-- **Multi-Layer Emergency Failsafes:**
-  1. **Wacom Pen:** always remains active — simply tap the floating button with the pen to unlock.
-  2. **Hardware Combo #1 (app-independent):** press **Volume Up + Volume Down simultaneously** — handled directly inside `touchlockd` in C, works even if the Android app crashes or freezes.
-  3. **Hardware Combo #2 (app-independent):** press the **Power button 3 times rapidly** (within 1.5s) to force-unlock.
-  4. **Kernel Guarantee:** `EVIOCGRAB` is bound to the daemon's file descriptor. If `touchlockd` crashes, is killed, or the tablet reboots, the Linux kernel immediately releases the touchscreen — it is physically impossible to permanently break touch input.
-  5. **PC Emergency Script:** run `emergency_unlock.bat` over USB.
+### 1. Standalone Lightbox Mode (Default — No PC, No USB, Survives Reboots)
+Works **100% on-device**, completely unplugged, forever:
+- Tap the floating corner button (**`TOUCH`**) over your reference image → turns vermilion (**`PEN ONLY`**).
+- An invisible full-screen shield absorbs **100% of finger, palm, sleeve, and paper touches** so your reference image never zooms, pans, or closes while tracing.
+- **Wacom Pen unlock:** the floating button checks `MotionEvent.TOOL_TYPE_STYLUS` — finger/paper brushes on the button are ignored, while a single tap with your **Wacom Pen** unlocks immediately.
+- **No-pen emergency unlock:** hold the corner button with a finger for **3 seconds**, or tap **Unlock** in the notification shade.
+- **Lightbox Mode:** automatically keeps the display awake (`FLAG_KEEP_SCREEN_ON`) while locked.
+
+### 2. Optional Hardware Mode (Via `touchlockd` — Pen Works Inside All Apps)
+If you also want to **draw with the Wacom Pen directly inside apps** (Clip Studio Paint, Notes, etc.) while completely disabling finger touch:
+- On the MovinkPad 11, the capacitive panel (`NVTCapacitiveTouchScreen`) and Wacom EMR digitizer (`hid-over-i2c 0531:0405 Stylus`) are separate `/dev/input/event*` devices.
+- Running `start_service.bat` once from a PC launches `touchlockd`, which acquires an exclusive `EVIOCGRAB` **only** on the capacitive finger panel while leaving the Wacom pen untouched system-wide.
+- The app detects `touchlockd` automatically and switches to **Hardware Mode**. If Android ever restarts `adbd` (e.g. on USB unplug or reboot), the app seamlessly falls back to **Standalone Lightbox Mode** with zero downtime.
 
 ---
 
-## Architecture
+## Emergency Failsafes
 
-```text
-┌────────────────────────────────────┐         TCP 127.0.0.1:27411         ┌──────────────────────────────────┐
-│  Touch Lock (Android APK)          │ ──────────────────────────────────► │  touchlockd (C / ARM64, shell)   │
-│  • MainActivity                    │ ◄────────────────────────────────── │  • Auto-detects NVTCapacitive... │
-│  • OverlayService (floating pill)  │     STATUS / LOCK / UNLOCK / TOGGLE │  • EVIOCGRAB on fingers only     │
-│  • DaemonClient                    │                                     │  • Vol+ & Vol- / 3x Power unlock │
-└────────────────────────────────────┘                                     └──────────────────────────────────┘
-```
+- **Standalone Mode:**
+  - Tap the corner button with your **Wacom Pen** (instant unlock).
+  - Hold the corner button with a finger for **3 seconds** (no-pen failsafe).
+  - Swipe down the notification shade and tap **Unlock**.
+- **Hardware Mode (`touchlockd`):**
+  - **Volume Up + Volume Down simultaneously** — instant C-level hardware unlock (works even if the app crashes).
+  - **3× rapid Power button presses** (within 1.5s) — secondary C-level hardware unlock.
+  - **Kernel guarantee:** `EVIOCGRAB` is released automatically by Linux if `touchlockd` exits or the tablet reboots.
+  - **PC emergency script:** `emergency_unlock.bat`.
 
 ---
 
@@ -45,24 +47,13 @@ Minimalist Android app + lightweight native ARM64 daemon (**no root required**) 
 - **Android SDK** (`platform-tools`, `build-tools`, `platforms/android-35` or `36`, `ndk`)
 - **JDK 11+** (defaults to Android Studio's bundled JBR)
 
-### One-Command Build & Install
-
-Connect the tablet over USB and run:
+Connect the tablet once via USB and run:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\build_and_install.ps1
 ```
 
-This compiles `daemon/touchlockd.c` for ARM64, builds and signs the APK, installs both on the tablet, grants overlay permission, starts `touchlockd`, and launches the floating button.
-
----
-
-## Daily Usage
-
-- **Unplug USB:** the daemon and floating button continue working untethered.
-- **Drag** the floating button to any corner of the screen (position is remembered).
-- **Long-press** the floating button to reopen settings.
-- **After a tablet reboot:** reconnect USB briefly and double-click **`start_service.bat`**.
+After installation, **you can unplug USB and use Touch Lock completely standalone** — even after rebooting the tablet.
 
 ---
 
