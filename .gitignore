@@ -1,0 +1,11 @@
+# Build outputs
+build/
+*.apk
+*.dex
+*.class
+*.idsig
+
+# Local / OS files
+.DS_Store
+Thumbs.db
+*.log
